@@ -1,12 +1,15 @@
 # Zero-Downtime Migration Kit
 
-A working, testable demo of how to change a live database schema without a maintenance window.
-A Spring Boot service keeps taking traffic from a load generator while its main table is moved
-to a new shape using **expand/contract**, **dual-write**, a **Spring Batch backfill** and a
-**reconciliation job** that has to prove both tables match before reads are cut over.
+A working, tested demo of changing a live database schema without a maintenance window.
+A Spring Boot service keeps taking traffic while its main table moves to a new shape using
+**expand/contract**, **dual-write**, a **Spring Batch backfill**, and a **reconciliation job**
+that has to prove both copies match before reads are cut over. The new table can sit in the
+same database or in **another database fed by a transactional outbox**.
 
-> Status: v0.1 scaffold. The full flow runs end to end in an integration test
-> (`MigrationUnderLoadIT`). Items marked **(planned)** are not built yet.
+Measured on one machine with 1,000,000 rows and k6 at 200 requests per second for the whole
+migration, two app nodes behind nginx: **96,001 requests, 0 failed, p95 2.9 ms** in
+same-database mode and **4.1 ms** in outbox mode. The details, and the bugs those runs found,
+are in [docs/results.md](docs/results.md).
 
 ## The scenario
 
@@ -14,140 +17,157 @@ A timekeeping service stores employee punches the way many older systems do:
 
 | | `punch_legacy` (before) | `punch` (after) |
 |---|---|---|
-| Time | `punch_time TIMESTAMP` local wall-clock time + `site_tz` | `punched_at TIMESTAMPTZ`, an instant |
+| Time | `TIMESTAMP` local wall-clock time plus `site_tz` | `TIMESTAMPTZ`, an instant |
 | Type | `CHAR(1)` `'I'` / `'O'` | `VARCHAR` `'IN'` / `'OUT'` |
-| Id | `BIGSERIAL` | same id, from a shared sequence |
+| Id | `BIGSERIAL` | the same id, from a shared sequence |
 
-Local time without an offset is ambiguous for one hour every autumn and breaks payroll math
-across time zones. The goal is to move every punch to the new table while the API keeps
-accepting creates, corrections and deletes, with zero failed requests.
+Local time without an offset cannot say which of the two 01:30s happened on the night clocks
+fall back, and it makes payroll math across zones error-prone. Every punch moves to the new
+table while the API keeps accepting creates, corrections and deletes.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    k6[k6 load generator] -->|REST| api[Punch API]
-    api --> svc[PunchService<br/>routes by phase]
-    svc -->|write| legacy[(punch_legacy)]
-    svc -->|write| target[(punch)]
-    svc -.read.-> legacy
-    svc -.read.-> target
-    admin[Admin API] --> phase[(migration_state)]
-    admin --> backfill[Backfill job<br/>Spring Batch]
-    admin --> recon[Reconciliation job<br/>Spring Batch]
-    backfill --> target
-    recon --> legacy
-    recon --> target
+    k6[k6 load] --> lb[nginx]
+    lb --> n1[node 1]
+    lb --> n2[node 2]
+    n1 & n2 -->|write| legacy[(punch_legacy)]
+    n1 & n2 -->|"write (same DB)"| target[(punch)]
+    n1 & n2 -->|"or queue (outbox mode)"| outbox[(punch_outbox)]
+    outbox --> relay[relay] --> target2[(punch in target DB)]
+    admin[admin API] --> phase[(migration_state)]
+    admin --> jobs[backfill / reconcile / repair<br/>Spring Batch]
 ```
 
 ### Phases
 
-Every node reads the current phase from `migration_state`. Each phase is compatible with its
-neighbours, so nodes can switch one at a time (a unit test checks this property).
+Every node reads the current phase from `migration_state`. Neighbouring phases always share a
+written table, so nodes can switch one at a time (`MigrationPhaseTest` checks this).
 
-| Phase | Writes | Reads | What happens here |
+| Phase | Writes | Reads | What happens |
 |---|---|---|---|
 | `LEGACY_ONLY` | legacy | legacy | Flyway `V2` has already **expanded** the schema; nothing uses it yet |
-| `DUAL_WRITE_READ_LEGACY` | both | legacy | Backfill and reconciliation run |
-| `DUAL_WRITE_READ_NEW` | both | new | **Cutover.** Rollback is one phase change, legacy is still current |
-| `NEW_ONLY` | new | new | Legacy goes quiet; then the **contract** migration drops it |
+| `DUAL_WRITE_READ_LEGACY` | both | legacy | Backfill, reconciliation and repair run here |
+| `DUAL_WRITE_READ_NEW` | both | new | **Cutover.** Rolling back is one phase change, legacy is still current |
+| `NEW_ONLY` | new | new | Legacy goes quiet; the **contract** migration may then drop it |
 
 ### Safety mechanisms
 
-These are the parts that usually go wrong in real migrations, and each one is in the code:
+Each of these is a place where real migrations go wrong, and each has a test.
 
-1. **Phase changes wait for in-flight writes.** Writers read the phase with `SELECT ... FOR SHARE`
-   inside their transaction; a phase change takes `FOR UPDATE`. No write can straddle a switch.
-2. **Dual-write is one transaction.** Both tables are in one database, so a write lands in both or
-   neither. Writes to the new table are upserts, because the row may not be backfilled yet.
-3. **Backfill never overwrites live data.** It inserts with `ON CONFLICT DO NOTHING`, since anything
-   already in the target came from a newer dual-write.
-4. **Backfill cannot resurrect deleted rows.** The reader pages only ids; the writer re-reads each row
-   with `FOR SHARE` at write time. A concurrent delete either commits first (nothing is copied) or
-   waits for the copy (and then deletes from both tables).
-5. **Cutover is gated.** Moving to `DUAL_WRITE_READ_NEW` is refused unless the latest
-   reconciliation run is clean. Phases can only move one step at a time.
-6. **Contract is guarded.** `db/contract/V3__contract_drop_legacy.sql` only runs with the `contract`
-   profile and raises an error unless the phase is `NEW_ONLY`.
+| Risk | What the kit does | Test |
+|---|---|---|
+| A write straddles a phase change | Writers read the phase `FOR SHARE` in their transaction; a change takes `FOR UPDATE` and waits for them | `PhaseLockingIT` |
+| One table updated, the other not | Same-database: one local transaction. Outbox: legacy row and outbox row in one transaction | `MigrationUnderLoadIT`, `OutboxMigrationIT` |
+| Backfill overwrites a newer live write | Insert with `ON CONFLICT DO NOTHING`: a row already there came from a newer dual-write | `BackfillJobIT` |
+| Backfill resurrects a deleted punch | Reader pages ids only; the writer re-reads each row `FOR SHARE` at write time | `MigrationUnderLoadIT` |
+| Cutover on unverified data | Refused unless the latest reconciliation run finished with no mismatch | `CutoverGateIT` |
+| A long job holds an HTTP request, or dies halfway | Jobs run async, report progress, stop cooperatively and resume from the last chunk | `BackfillJobIT` |
+| Two nodes run the same job | A Postgres advisory lock per job, released explicitly (pooled connections keep session locks) | `ClusterJobLockIT` |
+| Dropping legacy too early | The contract migration only runs with the `contract` profile and raises unless the phase is `NEW_ONLY` | `ContractMigrationIT` |
+| Daylight saving time | Legacy reads resolve the repeated hour like Postgres; reconciliation compares wall-clock time; a report lists ambiguous punches | `DstAmbiguityIT` |
+| Outbox replays or lag | Ordered single relay, `source_seq`-guarded upserts, mismatches re-checked while changes are in flight, `NEW_ONLY` drains the outbox first | `OutboxMigrationIT`, `SettledComparisonTest` |
 
-### Reconciliation
+Why each decision was made is in the [architecture decision records](docs/adr).
+
+### Reconciliation and repair
 
 The id space is split into buckets (10,000 ids by default). For each bucket the job compares
-row counts and an `md5` over the rows normalized to the same text form
-(`NormalizedSql.java` is the single definition, shared with the backfill). Results go to
-`reconciliation_result`, so a mismatch points at a bucket small enough to diff by hand.
+row counts and an `md5` over the rows in one normalized text form. `NormalizedSql` is the only
+definition of that form, shared by the backfill, reconciliation and repair. Results go to
+`reconciliation_result`. A repair job re-copies only the rows that differ inside flagged
+buckets, with legacy as the source of truth, and leaves exact instants the new table already
+holds alone.
 
-### The DST trap (on purpose)
+### The DST bug this project found
 
-`punch_time` cannot tell 01:30 EDT from 01:30 EST on the night clocks fall back. Java and
-PostgreSQL may resolve that hour differently. The seed data avoids that hour today; a planned
-scenario seeds it on purpose to show reconciliation catching a real conversion bug.
+Testing the repeated autumn hour showed the code disagreed with itself: PostgreSQL reads
+`2026-11-01 01:30 America/New_York` as standard time (06:30Z), while Java's `atZone` picks
+daylight time (05:30Z). A punch read from legacy moved by an hour at cutover, and every
+dual-written punch in that hour failed reconciliation. The fix and the policy are in
+[ADR 5](docs/adr/0005-dst-ambiguous-local-times.md).
 
 ## Run it
 
-Prerequisites: Java 21, Docker, [k6](https://k6.io).
+Prerequisites: Java 21 and Docker. For the demo, also `jq` and k6 (or k6's Docker image).
 
 ```bash
-docker compose up -d                          # PostgreSQL 17
-./mvnw spring-boot:run                        # or: mvn spring-boot:run  (Flyway applies V1, V2)
+./mvnw verify                                  # unit tests + Testcontainers integration tests
+```
+
+Single node against a local database:
+
+```bash
+docker compose up -d postgres
+./mvnw spring-boot:run
+```
+
+The full demo, two nodes behind nginx on `:8080`, with Grafana on `:3000` and Prometheus on `:9090`:
+
+```bash
+docker compose --profile cluster --profile observability up -d --build
 docker compose exec -T postgres psql -U zdm -d zdm -v rows=1000000 < scripts/seed.sql
-SEEDED_ROWS=1000000 ./scripts/demo.sh         # load + every phase; fails if any request failed
+SEEDED_ROWS=1000000 ./scripts/demo.sh          # load + every phase; fails if any request failed
 ```
 
-Tests (unit + Testcontainers integration test that migrates under concurrent writes):
-
-```bash
-mvn verify
-```
+Outbox mode (new table in a second database): add `-f docker-compose.yml -f docker-compose.outbox.yml`
+to the `docker compose` commands. To finish, restart one node with `SPRING_PROFILES_ACTIVE=contract`
+to drop `punch_legacy`.
 
 ### API
 
 | Method | Path | |
 |---|---|---|
 | `POST` | `/punches` | create `{employeeCode, punchedAt, siteZone, type}` |
-| `PUT` | `/punches/{id}` | correct a punch |
+| `PUT` | `/punches/{id}` | correct a punch (404 if it does not exist) |
 | `DELETE` | `/punches/{id}` | delete |
-| `GET` | `/punches/{id}`, `/punches?employee=E1` | read |
-| `GET` / `PUT` | `/admin/migration/phase[/{PHASE}]` | read or move the phase |
-| `POST` | `/admin/migration/backfill` | run the backfill job |
-| `POST` | `/admin/migration/reconcile` | run reconciliation, returns a summary |
+| `GET` | `/punches/{id}`, `/punches?employee=E1&limit=20` | read |
+| `GET` | `/admin/migration/phase` | current phase and outbox backlog |
+| `PUT` | `/admin/migration/phase/{PHASE}` | move one step (409 with the reason if refused) |
+| `POST` | `/admin/migration/backfill` | start or resume the backfill (202, returns the execution) |
+| `POST` | `/admin/migration/reconcile` | start a reconciliation run |
+| `GET` | `/admin/migration/reconcile/{runId}` | run summary and mismatched buckets |
+| `POST` | `/admin/migration/reconcile/{runId}/repair` | re-copy the buckets that run flagged |
+| `GET` | `/admin/migration/jobs/{executionId}` | job status, read and write counts |
+| `POST` | `/admin/migration/jobs/{executionId}/stop` | stop after the current chunk |
+| `GET` | `/admin/migration/report/ambiguous-times` | legacy punches in a repeated autumn hour |
 
-Metrics: `/actuator/prometheus` (`zdm_punch_writes_total` by phase and operation).
+Errors are RFC 9457 problem details. Metrics are at `/actuator/prometheus`: `zdm_migration_phase`,
+`zdm_punch_writes_total`, `zdm_backfill_rows_total`, `zdm_repair_rows_total`,
+`zdm_outbox_backlog`, `zdm_outbox_relayed_total` and `zdm_reconcile_mismatched_buckets`, plus the
+standard HTTP, JVM and connection pool metrics. The Grafana dashboard is provisioned automatically.
 
 ## Project layout
 
 ```
 src/main/java/io/github/raulbite/zdm/
-  phase/    MigrationPhase, PhaseService (locking, cutover gate), AdminController
-  punch/    PunchService (routes by phase), LegacyPunchStore, TargetPunchStore, REST API
-  batch/    BackfillJobConfig, ReconciliationJobConfig, NormalizedSql, MigrationJobs
+  phase/    MigrationPhase, PhaseService (locking, cutover gate, outbox drain), AdminController
+  punch/    PunchService (routes by phase), legacy and target stores, TargetWriter, REST API
+  batch/    backfill, reconciliation and repair jobs, NormalizedSql, cluster job lock, stop requests
+  outbox/   outbox repository, relay, outbox-mode writer and repairer
+  target/   where the new table lives: same database or a separate one
 src/main/resources/db/
-  migration/  V1 legacy schema, V2 expand (new table, shared sequence, migration_state)
-  contract/   V3 contract (drop legacy), contract profile only
-src/test/   MigrationPhaseTest, MigrationUnderLoadIT (Testcontainers)
-load/k6/    punch-load.js: constant arrival rate, fails on any error or p95 > 250 ms
-scripts/    seed.sql, demo.sh
+  migration/  V1 legacy, V2 expand, V3 reconciliation runs, V4 outbox
+  contract/   V999 drop legacy (contract profile only)
+  target/     the new table in a separate target database (outbox mode)
+src/test/   unit tests and Testcontainers integration tests for both modes
+load/k6/    constant-arrival-rate traffic; fails on any error or p95 over 250 ms
+deploy/     nginx, Prometheus and Grafana configuration
+docs/       architecture decision records and demo results
+scripts/    seed data and the phase-by-phase demo
 ```
 
-## Roadmap
+## Design notes
 
-| Milestone | Scope | State |
-|---|---|---|
-| M1 | Phases, dual-write, backfill, reconciliation, cutover gate, integration test under load | done |
-| M2 | Run `demo.sh` against 1M rows, record k6 results and a short GIF/asciinema for this README | planned |
-| M3 | Grafana dashboard (writes per phase, backfill progress, reconciliation mismatches) in Compose | planned |
-| M4 | DST-ambiguity scenario + a repair step that re-copies mismatched buckets | planned |
-| M5 | Cross-database variant: dual-write via transactional outbox / CDC (Debezium) instead of one local transaction | planned |
-| M6 | Rolling restart demo with two app instances behind a proxy, switching phases one node at a time | planned |
-
-## Design notes and trade-offs
-
-- **Why same-database dual-write?** It isolates the expand/contract mechanics. Real moves between
-  databases need an outbox or CDC (M5), and the reconciliation job is what makes either trustworthy.
-- **Phase cache.** Reads may use a phase up to `zdm.phase-cache-ttl` (1 s) old; writes always read it
-  under lock. Neighbouring phases agree on reads, so a stale read is still correct.
-- **`FOR SHARE` on every write** adds a shared lock on one row. Fine at demo scale; at very high write
-  rates a version counter checked at commit would avoid the contention.
+- **Phase cache.** Reads may use a phase up to 1 s old; writes always read it under lock.
+  Neighbouring phases agree on reads, so a stale read is still correct.
+- **`FOR SHARE` on every write** costs one shared row lock. At much higher write rates a
+  version number checked at commit would avoid the extra lock traffic.
+- **Outbox reads trail writes** after cutover by the relay delay, 100 ms by default.
+- **Possible next steps:** move the id sequence and phase table to the target database to
+  retire the old one completely, and run the cluster on Kubernetes with a rolling restart
+  between phases.
 
 ## License
 
