@@ -1,5 +1,6 @@
 # Local development: `docker compose up -d postgres` and run the app from the IDE or Maven.
 # Full demo:         `docker compose --profile cluster up -d --build` (two nodes behind nginx on :8080)
+# With dashboards:   add `--profile observability` (Grafana on :3000, Prometheus on :9090)
 services:
   postgres:
     image: postgres:17
@@ -39,3 +40,24 @@ services:
     ports:
       - "8080:8080"
     depends_on: [app1, app2]
+
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:13.2.8
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on: [prometheus]

@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: zdm
+    folder: Zero-Downtime Migration
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards
