@@ -5,7 +5,7 @@
 set -euo pipefail
 BASE=${BASE_URL:-http://localhost:8080}
 step() { printf '\n== %s\n' "$*"; }
-phase() { curl -fsS -X PUT "$BASE/admin/migration/phase/$1"; echo; }
+phase() { curl -fsS -X PUT "$BASE/admin/migration/phase/$1" && echo; }
 
 # Starts a job, then polls it until it stops running. Prints the final job view.
 run_job() {
