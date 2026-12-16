@@ -1,0 +1,30 @@
+# Outbox mode: the new table lives in a second database, fed by the outbox relay.
+#   docker compose -f docker-compose.yml -f docker-compose.outbox.yml --profile cluster up -d --build
+services:
+  postgres-target:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: zdm_target
+      POSTGRES_USER: zdm
+      POSTGRES_PASSWORD: zdm
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zdm -d zdm_target"]
+      interval: 2s
+      retries: 30
+
+  app1:
+    environment: &outbox
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/zdm
+      ZDM_TARGET_MODE: outbox
+      ZDM_TARGET_DATASOURCE_URL: jdbc:postgresql://postgres-target:5432/zdm_target
+    depends_on:
+      postgres-target:
+        condition: service_healthy
+
+  app2:
+    environment: *outbox
+    depends_on:
+      postgres-target:
+        condition: service_healthy
