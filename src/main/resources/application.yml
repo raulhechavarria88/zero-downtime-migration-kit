@@ -20,6 +20,15 @@ spring:
 
 zdm:
   phase-cache-ttl: 1s         # how long a node may serve reads from a stale phase
+  target:
+    mode: same-database       # or "outbox": new table in another database, fed by an outbox relay
+    datasource:               # only read in outbox mode
+      url: jdbc:postgresql://localhost:5433/zdm_target
+      username: zdm
+      password: zdm
+  outbox:
+    poll-interval: 100ms
+    batch-size: 500
   backfill:
     chunk-size: 1000
   reconcile:

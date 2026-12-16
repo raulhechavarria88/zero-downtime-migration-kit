@@ -16,4 +16,9 @@ class SameDatabaseTargetConfig {
         return new TargetDatabase(jdbc, transactions, false);
     }
 
+    /** Dual-writes commit to both tables at once, so nothing is ever in flight. */
+    @Bean
+    PendingChanges pendingChanges() {
+        return PendingChanges.NONE;
+    }
 }
