@@ -1,24 +1,36 @@
 #!/usr/bin/env bash
 # Walks the whole migration while k6 keeps traffic flowing. Assumes the app is running on :8080
-# and the database was seeded (see README "Run the demo").
+# and the database was seeded (see README "Run the demo"). Needs curl, jq and k6.
 set -euo pipefail
 BASE=${BASE_URL:-http://localhost:8080}
 step() { printf '\n== %s\n' "$*"; }
 phase() { curl -fsS -X PUT "$BASE/admin/migration/phase/$1"; echo; }
 
-step "Start load (k6, 10 minutes) in the background"
+# Starts a job, then polls it until it stops running. Prints the final job view.
+run_job() {
+  local id status
+  id=$(curl -fsS -X POST "$BASE/admin/migration/$1" | jq -r .executionId)
+  while :; do
+    status=$(curl -fsS "$BASE/admin/migration/jobs/$id" | jq -r .status)
+    case "$status" in STARTING|STARTED|STOPPING) sleep 2 ;; *) break ;; esac
+  done
+  curl -fsS "$BASE/admin/migration/jobs/$id"; echo
+  [ "$status" = COMPLETED ] || { echo "$1 ended $status"; exit 1; }
+}
+
+step "Start load (k6, ${DURATION:-10m}) in the background"
 k6 run --quiet load/k6/punch-load.js > /tmp/zdm-k6.log 2>&1 &
 K6=$!
 sleep 15
 
-step "EXPAND already applied by Flyway (V2). Turn on dual-write"
+step "EXPAND already applied by Flyway. Turn on dual-write"
 phase DUAL_WRITE_READ_LEGACY
 
 step "Backfill legacy rows into the new table"
-curl -fsS -X POST "$BASE/admin/migration/backfill"; echo
+run_job backfill
 
 step "Reconcile: counts and checksums per id bucket"
-curl -fsS -X POST "$BASE/admin/migration/reconcile"; echo
+run_job reconcile
 
 step "Cutover: read from the new table (refused if reconciliation is not clean)"
 phase DUAL_WRITE_READ_NEW
