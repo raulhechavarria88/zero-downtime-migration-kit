@@ -2,6 +2,7 @@ package io.github.raulbite.zdm;
 
 import io.github.raulbite.zdm.phase.MigrationPhase;
 import io.github.raulbite.zdm.phase.PhaseService;
+import io.github.raulbite.zdm.target.PendingChanges;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
@@ -15,7 +16,7 @@ import org.springframework.stereotype.Component;
 @Component
 class MigrationMetrics {
 
-    MigrationMetrics(MeterRegistry registry, PhaseService phases, JdbcTemplate jdbc) {
+    MigrationMetrics(MeterRegistry registry, PhaseService phases, JdbcTemplate jdbc, PendingChanges pending) {
         for (MigrationPhase phase : MigrationPhase.values()) {
             // One series per phase, 1 for the current one: easy to show as a state timeline.
             Gauge.builder("zdm.migration.phase", phases, p -> p.current() == phase ? 1 : 0)
@@ -23,6 +24,9 @@ class MigrationMetrics {
                     .description("1 for the phase this node currently routes by")
                     .register(registry);
         }
+        Gauge.builder("zdm.outbox.backlog", pending, PendingChanges::backlog)
+                .description("Changes waiting to be applied to the target (always 0 in same-database mode)")
+                .register(registry);
         Gauge.builder("zdm.reconcile.mismatched.buckets", jdbc, MigrationMetrics::latestMismatches)
                 .description("Mismatched buckets in the latest finished reconciliation run, -1 if none")
                 .register(registry);
