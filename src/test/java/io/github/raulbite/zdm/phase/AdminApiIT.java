@@ -19,7 +19,9 @@ class AdminApiIT extends PostgresIntegrationTest {
 
     @Test
     void reportsAndMovesThePhase() throws Exception {
-        mvc.perform(get("/admin/migration/phase")).andExpect(jsonPath("$.phase").value("LEGACY_ONLY"));
+        mvc.perform(get("/admin/migration/phase"))
+                .andExpect(jsonPath("$.phase").value("LEGACY_ONLY"))
+                .andExpect(jsonPath("$.outboxBacklog").value(0));
         mvc.perform(put("/admin/migration/phase/DUAL_WRITE_READ_LEGACY"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.phase").value("DUAL_WRITE_READ_LEGACY"));

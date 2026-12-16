@@ -4,6 +4,7 @@ import io.github.raulbite.zdm.batch.AmbiguousTimeReport;
 import io.github.raulbite.zdm.batch.JobView;
 import io.github.raulbite.zdm.batch.MigrationJobs;
 import io.github.raulbite.zdm.batch.ReconciliationRepository;
+import io.github.raulbite.zdm.target.PendingChanges;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -17,18 +18,21 @@ public class AdminController {
     private final MigrationJobs jobs;
     private final ReconciliationRepository reconciliation;
     private final AmbiguousTimeReport ambiguousTimes;
+    private final PendingChanges pending;
 
     public AdminController(PhaseService phases, MigrationJobs jobs, ReconciliationRepository reconciliation,
-                           AmbiguousTimeReport ambiguousTimes) {
+                           AmbiguousTimeReport ambiguousTimes, PendingChanges pending) {
         this.phases = phases;
         this.jobs = jobs;
         this.reconciliation = reconciliation;
         this.ambiguousTimes = ambiguousTimes;
+        this.pending = pending;
     }
 
+    /** The phase, and how many changes are still on their way to the target (always 0 in same-database mode). */
     @GetMapping("/phase")
     public Map<String, Object> phase() {
-        return Map.of("phase", phases.current());
+        return Map.of("phase", phases.current(), "outboxBacklog", pending.backlog());
     }
 
     @PutMapping("/phase/{next}")
