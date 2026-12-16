@@ -43,7 +43,7 @@ class ReconciliationJobConfig {
                 .<Bucket, ReconciliationRepository.BucketResult>chunk(10)
                 .transactionManager(tx)
                 .reader(bucketReader)
-                .processor(bucket -> compareSettled(jdbc, target.jdbc(), pending, bucket))
+                .processor(bucket -> compareSettled(jdbc, target, pending, bucket))
                 .writer(chunk -> chunk.forEach(results::save))
                 .build();
     }
@@ -63,20 +63,14 @@ class ReconciliationJobConfig {
         return new ListItemReader<>(buckets);
     }
 
-    /**
-     * In outbox mode a bucket can differ only because a change is still on its way to the
-     * target. Such a bucket is checked again, up to about five seconds, before it counts as a
-     * mismatch. In same-database mode nothing is ever pending and this is a single compare.
-     */
-    static ReconciliationRepository.BucketResult compareSettled(JdbcTemplate legacyDb, JdbcTemplate targetDb,
+    static ReconciliationRepository.BucketResult compareSettled(JdbcTemplate legacyDb, TargetDatabase target,
                                                                 PendingChanges pending, Bucket b)
             throws InterruptedException {
-        ReconciliationRepository.BucketResult result = compare(legacyDb, targetDb, b);
-        for (int attempt = 0; !result.matches() && attempt < 25 && pending.pendingBetween(b.start(), b.end()); attempt++) {
-            Thread.sleep(200);
-            result = compare(legacyDb, targetDb, b);
-        }
-        return result;
+        return SettledComparison.compare(
+                () -> compare(legacyDb, target.jdbc(), b),
+                () -> pending.pendingBetween(b.start(), b.end()),
+                target.separate(),
+                () -> Thread.sleep(200));
     }
 
     private static ReconciliationRepository.BucketResult compare(JdbcTemplate legacyDb, JdbcTemplate targetDb, Bucket b) {
