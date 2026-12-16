@@ -75,7 +75,7 @@ class BackfillJobConfig {
         return new JdbcBatchItemWriterBuilder<Long>()
                 .dataSource(dataSource)
                 .sql("INSERT INTO punch (id, employee_code, punched_at, site_zone, punch_type) "
-                        + "SELECT " + NormalizedSql.LEGACY_SELECT + " FROM punch_legacy WHERE id = ? FOR SHARE "
+                        + "SELECT " + NormalizedSql.legacySelect("l") + " FROM punch_legacy l WHERE l.id = ? FOR SHARE "
                         + "ON CONFLICT (id) DO NOTHING")
                 .itemPreparedStatementSetter((id, ps) -> ps.setLong(1, id))
                 .assertUpdates(false)

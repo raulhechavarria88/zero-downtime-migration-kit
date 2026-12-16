@@ -60,8 +60,8 @@ class ReconciliationJobConfig {
     }
 
     private static ReconciliationRepository.BucketResult compare(JdbcTemplate jdbc, Bucket b) {
-        Side legacy = side(jdbc, NormalizedSql.LEGACY_FINGERPRINT, "punch_legacy", b);
-        Side target = side(jdbc, NormalizedSql.TARGET_FINGERPRINT, "punch", b);
+        Side legacy = side(jdbc, NormalizedSql.legacyFingerprint("l"), "punch_legacy l", b);
+        Side target = side(jdbc, NormalizedSql.targetFingerprint("t"), "punch t", b);
         boolean matches = legacy.count == target.count && java.util.Objects.equals(legacy.hash, target.hash);
         return new ReconciliationRepository.BucketResult(
                 b.runId(), b.start(), b.end(), legacy.count, target.count, legacy.hash, target.hash, matches);
