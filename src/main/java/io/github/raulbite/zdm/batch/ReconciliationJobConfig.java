@@ -1,6 +1,7 @@
 package io.github.raulbite.zdm.batch;
 
 import io.github.raulbite.zdm.ZdmProperties;
+import io.github.raulbite.zdm.target.PendingChanges;
 import io.github.raulbite.zdm.target.TargetDatabase;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,12 +38,12 @@ class ReconciliationJobConfig {
     Step reconciliationStep(JobRepository jobs, PlatformTransactionManager tx,
                             ListItemReader<Bucket> bucketReader,
                             ReconciliationRepository results,
-                            JdbcTemplate jdbc, TargetDatabase target) {
+                            JdbcTemplate jdbc, TargetDatabase target, PendingChanges pending) {
         return new StepBuilder("reconciliationStep", jobs)
                 .<Bucket, ReconciliationRepository.BucketResult>chunk(10)
                 .transactionManager(tx)
                 .reader(bucketReader)
-                .processor(bucket -> compare(jdbc, target.jdbc(), bucket))
+                .processor(bucket -> compareSettled(jdbc, target.jdbc(), pending, bucket))
                 .writer(chunk -> chunk.forEach(results::save))
                 .build();
     }
@@ -60,6 +61,22 @@ class ReconciliationJobConfig {
             buckets.add(new Bucket(runId, start, start + size - 1));
         }
         return new ListItemReader<>(buckets);
+    }
+
+    /**
+     * In outbox mode a bucket can differ only because a change is still on its way to the
+     * target. Such a bucket is checked again, up to about five seconds, before it counts as a
+     * mismatch. In same-database mode nothing is ever pending and this is a single compare.
+     */
+    static ReconciliationRepository.BucketResult compareSettled(JdbcTemplate legacyDb, JdbcTemplate targetDb,
+                                                                PendingChanges pending, Bucket b)
+            throws InterruptedException {
+        ReconciliationRepository.BucketResult result = compare(legacyDb, targetDb, b);
+        for (int attempt = 0; !result.matches() && attempt < 25 && pending.pendingBetween(b.start(), b.end()); attempt++) {
+            Thread.sleep(200);
+            result = compare(legacyDb, targetDb, b);
+        }
+        return result;
     }
 
     private static ReconciliationRepository.BucketResult compare(JdbcTemplate legacyDb, JdbcTemplate targetDb, Bucket b) {
