@@ -1,4 +1,4 @@
-# Demo run: 1 million punches under load
+# Demo runs: 1 million punches under load
 
 A full run of `scripts/demo.sh` against the Compose cluster: two app nodes behind nginx,
 PostgreSQL 17, and k6 at a constant 200 requests per second for the whole migration.
@@ -46,6 +46,37 @@ which covers both JVM warm-up and the 26-second backfill, when each chunk holds 
 on 1,000 legacy rows and a correction to one of them waits for that chunk to commit
 (ADR 3). From cutover to the end of the run the slowest request per scrape stayed at or
 under about 50 ms.
+
+## Outbox mode
+
+The same run with `docker-compose.outbox.yml`: the new table in a second PostgreSQL
+instance, fed by the outbox relay (ADR 6).
+
+| Step | Result |
+|---|---|
+| Backfill | 1,004,191 rows queued as BACKFILL changes in 28.5 s, under the same row locks |
+| Relay | about 1.02 million changes applied over the run, peaking at about 28,400 changes/s (30 s rate) |
+| Reconcile | started once the backlog was under 500; 101 buckets in 3.4 s, 0 mismatched |
+| Cutover | `DUAL_WRITE_READ_NEW` accepted by the gate |
+| New-only | switched under load: the switch held the phase lock while the relay drained the last changes |
+
+| Metric | Value |
+|---|---|
+| Requests | 96,001 at 200.0 req/s |
+| Failed requests | **0** |
+| Latency p50 / p90 / p95 | 1.8 ms / 3.0 ms / 4.1 ms |
+| Latency max | 320 ms, in the first minute (warm-up and backfill); at most about 40 ms after that |
+
+The first two attempts at this run failed, and both failures led to fixes:
+
+1. Cutover was refused: two buckets mismatched. A change had been applied, and left the
+   outbox, between the bucket compare and the "anything in flight?" check, so the bucket was
+   not re-checked. Reconciliation now always re-checks a mismatch for one relay round trip
+   (`SettledComparison`).
+2. `NEW_ONLY` was refused on every retry: under 200 req/s the outbox is never empty at a
+   given instant. The switch now holds the phase row and waits for the relay to drain, which
+   pauses writes for at most `zdm.outbox.drain-timeout`. The demo script also ignored the
+   refusal, because its helper returned the status of `echo`, not `curl`.
 
 ## Caveats
 
