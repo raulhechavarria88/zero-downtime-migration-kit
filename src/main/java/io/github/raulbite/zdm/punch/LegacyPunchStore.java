@@ -3,6 +3,7 @@ package io.github.raulbite.zdm.punch;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
@@ -50,12 +51,22 @@ class LegacyPunchStore implements PunchStore {
                 this::map, employeeCode, limit);
     }
 
+    /**
+     * Resolves a local time the way Postgres does in the backfill, so a punch reads the same
+     * before and after cutover. In the repeated autumn hour that means the later, standard-time
+     * instant; Java's default would pick the earlier one. Times skipped in spring move forward
+     * by the gap in both.
+     */
+    static Instant toInstant(LocalDateTime local, ZoneId zone) {
+        return local.atZone(zone).withLaterOffsetAtOverlap().toInstant();
+    }
+
     private Punch map(ResultSet rs, int row) throws SQLException {
         ZoneId zone = ZoneId.of(rs.getString("site_tz"));
         return new Punch(
                 rs.getLong("id"),
                 rs.getString("employee_code"),
-                rs.getTimestamp("punch_time").toLocalDateTime().atZone(zone).toInstant(),
+                toInstant(rs.getTimestamp("punch_time").toLocalDateTime(), zone),
                 zone,
                 PunchType.fromLegacy(rs.getString("punch_type")));
     }

@@ -30,6 +30,18 @@ class DstAmbiguityIT extends PostgresIntegrationTest {
     @Autowired ReconciliationRepository reconciliation;
 
     @Test
+    void anAmbiguousLegacyPunchReadsTheSameBeforeAndAfterCutover() throws Exception {
+        jdbc.update("INSERT INTO punch_legacy (employee_code, punch_time, site_tz, punch_type) "
+                + "VALUES ('E1', '2026-11-01 01:30', 'America/New_York', 'I')");
+        long id = jdbc.queryForObject("SELECT max(id) FROM punch_legacy", Long.class);
+        Instant beforeMigration = punches.find(id).orElseThrow().punchedAt();
+
+        migrateToReadNew();
+
+        assertThat(punches.find(id).orElseThrow().punchedAt()).isEqualTo(beforeMigration).isEqualTo(SECOND_0130);
+    }
+
+    @Test
     void dualWrittenPunchesInTheRepeatedHourReconcileClean() throws Exception {
         phases.moveTo(MigrationPhase.DUAL_WRITE_READ_LEGACY);
         Punch first = punches.create(new PunchRequest("E1", FIRST_0130, NEW_YORK, PunchType.IN));
