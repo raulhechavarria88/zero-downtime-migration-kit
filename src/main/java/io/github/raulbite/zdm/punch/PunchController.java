@@ -1,5 +1,8 @@
 package io.github.raulbite.zdm.punch;
 
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -15,12 +18,12 @@ public class PunchController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Punch create(@RequestBody PunchRequest request) {
+    public Punch create(@Valid @RequestBody PunchRequest request) {
         return punches.create(request);
     }
 
     @PutMapping("/{id}")
-    public Punch correct(@PathVariable long id, @RequestBody PunchRequest request) {
+    public Punch correct(@PathVariable long id, @Valid @RequestBody PunchRequest request) {
         return punches.correct(id, request);
     }
 
@@ -36,7 +39,8 @@ public class PunchController {
     }
 
     @GetMapping
-    public List<Punch> byEmployee(@RequestParam String employee, @RequestParam(defaultValue = "20") int limit) {
-        return punches.findByEmployee(employee, Math.min(limit, 200));
+    public List<Punch> byEmployee(@RequestParam String employee,
+                                  @RequestParam(defaultValue = "20") @Min(1) @Max(200) int limit) {
+        return punches.findByEmployee(employee, limit);
     }
 }

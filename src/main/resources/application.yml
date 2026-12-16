@@ -9,6 +9,9 @@ spring:
       maximum-pool-size: 20
   flyway:
     locations: classpath:db/migration
+  mvc:
+    problemdetails:
+      enabled: true
   batch:
     job:
       enabled: false          # jobs are started from the admin API, never on boot
