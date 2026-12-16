@@ -19,6 +19,16 @@ run_job() {
   [ "$status" = COMPLETED ] || { echo "$1 ended $status"; exit 1; }
 }
 
+# Outbox mode only: wait until the relay has caught up, so reconciliation compares settled data.
+# Under live load the backlog never stays at zero, so "caught up" means a few batches at most.
+wait_for_relay() {
+  local backlog
+  while backlog=$(curl -fsS "$BASE/admin/migration/phase" | jq -r .outboxBacklog); [ "$backlog" -gt "${MAX_BACKLOG:-500}" ]; do
+    echo "  outbox backlog: $backlog"
+    sleep 2
+  done
+}
+
 step "Start load (k6, ${DURATION:-10m}) in the background"
 ${K6_CMD:-k6 run} --quiet --summary-export /tmp/zdm-k6-summary.json load/k6/punch-load.js > /tmp/zdm-k6.log 2>&1 &
 K6=$!
@@ -30,6 +40,9 @@ phase DUAL_WRITE_READ_LEGACY
 step "Backfill legacy rows into the new table"
 run_job backfill
 
+step "Wait for the outbox relay (no-op in same-database mode)"
+wait_for_relay
+
 step "Reconcile: counts and checksums per id bucket"
 run_job reconcile
 
@@ -37,8 +50,8 @@ step "Cutover: read from the new table (refused if reconciliation is not clean)"
 phase DUAL_WRITE_READ_NEW
 sleep 30
 
-step "Stop writing legacy"
-phase NEW_ONLY
+step "Stop writing legacy (in outbox mode, retried until the outbox is empty)"
+until phase NEW_ONLY 2>/dev/null; do sleep 1; done
 
 step "Waiting for k6 to finish; it fails if a single request failed"
 wait $K6 && echo "k6 passed: no failed requests" || { tail -40 /tmp/zdm-k6.log; exit 1; }
