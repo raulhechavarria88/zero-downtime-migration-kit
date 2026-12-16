@@ -17,4 +17,4 @@ transaction. Writes to the new table are upserts, because the row may not be bac
 - A write lands in both tables or in neither; there is no window where they disagree.
 - The kit isolates the expand/contract mechanics instead of the transport. A cross-database
   move keeps the same phases, backfill and reconciliation, and swaps the dual-write for an
-  outbox relay (see the roadmap).
+  outbox relay: see ADR 6.
