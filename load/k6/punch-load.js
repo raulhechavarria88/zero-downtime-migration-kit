@@ -47,8 +47,10 @@ export default function () {
     check(res, { listed: (r) => r.status === 200 });
   } else if (roll < 0.97) {
     const id = 1 + Math.floor(Math.random() * Number(__ENV.SEEDED_ROWS || 1000000));
-    const res = http.put(`${BASE}/punches/${id}`, randomPunch(), json);
-    check(res, { corrected: (r) => r.status === 200 });
+    // 404 is a correct answer for a punch that a previous iteration deleted.
+    const res = http.put(`${BASE}/punches/${id}`, randomPunch(),
+      Object.assign({ responseCallback: http.expectedStatuses(200, 404) }, json));
+    check(res, { corrected: (r) => r.status === 200 || r.status === 404 });
   } else {
     const id = 1 + Math.floor(Math.random() * Number(__ENV.SEEDED_ROWS || 1000000));
     const res = http.del(`${BASE}/punches/${id}`);
