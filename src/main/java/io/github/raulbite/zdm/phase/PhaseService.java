@@ -1,0 +1,68 @@
+package io.github.raulbite.zdm.phase;
+
+import io.github.raulbite.zdm.ZdmProperties;
+import io.github.raulbite.zdm.batch.ReconciliationRepository;
+import java.time.Clock;
+import java.time.Instant;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+public class PhaseService {
+
+    private static final String NAME = "punch";
+
+    private final JdbcTemplate jdbc;
+    private final ReconciliationRepository reconciliation;
+    private final ZdmProperties props;
+    private final Clock clock = Clock.systemUTC();
+
+    private volatile MigrationPhase cached;
+    private volatile Instant cachedAt = Instant.EPOCH;
+
+    public PhaseService(JdbcTemplate jdbc, ReconciliationRepository reconciliation, ZdmProperties props) {
+        this.jdbc = jdbc;
+        this.reconciliation = reconciliation;
+        this.props = props;
+    }
+
+    /** For reads. May be up to phase-cache-ttl stale, which is fine because neighbouring phases agree. */
+    public MigrationPhase current() {
+        if (cached == null || cachedAt.plus(props.phaseCacheTtl()).isBefore(clock.instant())) {
+            cached = load("");
+            cachedAt = clock.instant();
+        }
+        return cached;
+    }
+
+    /**
+     * For writes. Must be called inside the write transaction: the shared lock means a
+     * phase change cannot commit while this write is still in flight.
+     */
+    public MigrationPhase currentForWrite() {
+        return load(" FOR SHARE");
+    }
+
+    @Transactional
+    public MigrationPhase moveTo(MigrationPhase next) {
+        MigrationPhase now = load(" FOR UPDATE");
+        if (!now.canMoveTo(next)) {
+            throw new IllegalPhaseChangeException(now + " -> " + next + " skips a step");
+        }
+        if (next == MigrationPhase.DUAL_WRITE_READ_NEW && now == MigrationPhase.DUAL_WRITE_READ_LEGACY
+                && !reconciliation.latestRunIsClean()) {
+            throw new IllegalPhaseChangeException("cutover blocked: latest reconciliation run is missing or has mismatches");
+        }
+        jdbc.update("UPDATE migration_state SET phase = ?, changed_at = now() WHERE name = ?", next.name(), NAME);
+        cached = next;
+        cachedAt = clock.instant();
+        return next;
+    }
+
+    private MigrationPhase load(String lockClause) {
+        String phase = jdbc.queryForObject(
+                "SELECT phase FROM migration_state WHERE name = ?" + lockClause, String.class, NAME);
+        return MigrationPhase.valueOf(phase);
+    }
+}
