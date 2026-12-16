@@ -1,6 +1,7 @@
 package io.github.raulbite.zdm.batch;
 
 import io.github.raulbite.zdm.ZdmProperties;
+import io.github.raulbite.zdm.target.TargetDatabase;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.Map;
 import javax.sql.DataSource;
@@ -80,12 +81,20 @@ class BackfillJobConfig {
     }
 
     @Bean
-    JdbcBatchItemWriter<Long> backfillWriter(DataSource dataSource) {
+    JdbcBatchItemWriter<Long> backfillWriter(DataSource dataSource, TargetDatabase target) {
+        // Outbox mode: the target is another database, so instead of copying, each row becomes a
+        // BACKFILL change in the outbox. The same row lock applies, and the relay keeps it in
+        // order with the live writes around it.
+        String sql = target.separate()
+                ? "INSERT INTO punch_outbox (punch_id, op, employee_code, punched_at, site_zone, punch_type) "
+                        + "SELECT l.id, 'BACKFILL', " + NormalizedSql.legacyValues("l")
+                        + " FROM punch_legacy l WHERE l.id = ? FOR SHARE"
+                : "INSERT INTO punch (id, employee_code, punched_at, site_zone, punch_type) "
+                        + "SELECT " + NormalizedSql.legacySelect("l") + " FROM punch_legacy l WHERE l.id = ? FOR SHARE "
+                        + "ON CONFLICT (id) DO NOTHING";
         return new JdbcBatchItemWriterBuilder<Long>()
                 .dataSource(dataSource)
-                .sql("INSERT INTO punch (id, employee_code, punched_at, site_zone, punch_type) "
-                        + "SELECT " + NormalizedSql.legacySelect("l") + " FROM punch_legacy l WHERE l.id = ? FOR SHARE "
-                        + "ON CONFLICT (id) DO NOTHING")
+                .sql(sql)
                 .itemPreparedStatementSetter((id, ps) -> ps.setLong(1, id))
                 .assertUpdates(false)
                 .build();
