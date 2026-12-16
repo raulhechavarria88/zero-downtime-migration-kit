@@ -1,6 +1,7 @@
 package io.github.raulbite.zdm.batch;
 
 import io.github.raulbite.zdm.ZdmProperties;
+import io.github.raulbite.zdm.target.TargetDatabase;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.batch.core.configuration.annotation.StepScope;
@@ -36,22 +37,23 @@ class ReconciliationJobConfig {
     Step reconciliationStep(JobRepository jobs, PlatformTransactionManager tx,
                             ListItemReader<Bucket> bucketReader,
                             ReconciliationRepository results,
-                            JdbcTemplate jdbc) {
+                            JdbcTemplate jdbc, TargetDatabase target) {
         return new StepBuilder("reconciliationStep", jobs)
                 .<Bucket, ReconciliationRepository.BucketResult>chunk(10)
                 .transactionManager(tx)
                 .reader(bucketReader)
-                .processor(bucket -> compare(jdbc, bucket))
+                .processor(bucket -> compare(jdbc, target.jdbc(), bucket))
                 .writer(chunk -> chunk.forEach(results::save))
                 .build();
     }
 
     @Bean
     @StepScope
-    ListItemReader<Bucket> bucketReader(JdbcTemplate jdbc, ZdmProperties props,
+    ListItemReader<Bucket> bucketReader(JdbcTemplate jdbc, TargetDatabase target, ZdmProperties props,
                                         @Value("#{jobParameters['runId']}") Long runId) {
-        Long max = jdbc.queryForObject(
-                "SELECT GREATEST((SELECT max(id) FROM punch_legacy), (SELECT max(id) FROM punch))", Long.class);
+        Long legacyMax = jdbc.queryForObject("SELECT max(id) FROM punch_legacy", Long.class);
+        Long targetMax = target.jdbc().queryForObject("SELECT max(id) FROM punch", Long.class);
+        Long max = legacyMax == null ? targetMax : targetMax == null ? legacyMax : Math.max(legacyMax, targetMax);
         long size = props.reconcile().bucketSize();
         List<Bucket> buckets = new ArrayList<>();
         for (long start = 0; max != null && start <= max; start += size) {
@@ -60,9 +62,9 @@ class ReconciliationJobConfig {
         return new ListItemReader<>(buckets);
     }
 
-    private static ReconciliationRepository.BucketResult compare(JdbcTemplate jdbc, Bucket b) {
-        Side legacy = side(jdbc, NormalizedSql.legacyFingerprint("l"), "punch_legacy l", b);
-        Side target = side(jdbc, NormalizedSql.targetFingerprint("t"), "punch t", b);
+    private static ReconciliationRepository.BucketResult compare(JdbcTemplate legacyDb, JdbcTemplate targetDb, Bucket b) {
+        Side legacy = side(legacyDb, NormalizedSql.legacyFingerprint("l"), "punch_legacy l", b);
+        Side target = side(targetDb, NormalizedSql.targetFingerprint("t"), "punch t", b);
         boolean matches = legacy.count == target.count && java.util.Objects.equals(legacy.hash, target.hash);
         return new ReconciliationRepository.BucketResult(
                 b.runId(), b.start(), b.end(), legacy.count, target.count, legacy.hash, target.hash, matches);

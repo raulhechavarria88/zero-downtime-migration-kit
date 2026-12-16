@@ -6,6 +6,7 @@ import java.sql.Timestamp;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
+import io.github.raulbite.zdm.target.TargetDatabase;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -15,7 +16,7 @@ class TargetPunchStore implements PunchStore {
 
     private final JdbcTemplate jdbc;
 
-    TargetPunchStore(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    TargetPunchStore(TargetDatabase target) { this.jdbc = target.jdbc(); }
 
     @Override
     public void upsert(long id, PunchRequest p) {
