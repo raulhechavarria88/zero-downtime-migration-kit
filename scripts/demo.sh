@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Walks the whole migration while k6 keeps traffic flowing. Assumes the app is running on :8080
-# and the database was seeded (see README "Run the demo"). Needs curl, jq and k6.
+# and the database was seeded (see README "Run the demo"). Needs curl, jq and k6
+# (set K6_CMD to run k6 another way, e.g. from its Docker image).
 set -euo pipefail
 BASE=${BASE_URL:-http://localhost:8080}
 step() { printf '\n== %s\n' "$*"; }
@@ -19,7 +20,7 @@ run_job() {
 }
 
 step "Start load (k6, ${DURATION:-10m}) in the background"
-k6 run --quiet load/k6/punch-load.js > /tmp/zdm-k6.log 2>&1 &
+${K6_CMD:-k6 run} --quiet --summary-export /tmp/zdm-k6-summary.json load/k6/punch-load.js > /tmp/zdm-k6.log 2>&1 &
 K6=$!
 sleep 15
 
