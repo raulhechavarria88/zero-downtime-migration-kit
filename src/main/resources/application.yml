@@ -30,6 +30,13 @@ management:
     web:
       exposure:
         include: health,info,metrics,prometheus
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+    tags:
+      application: ${spring.application.name}
+      node: ${ZDM_NODE:local}
 ---
 # Applies the CONTRACT migration (drops the legacy table). Guarded in SQL:
 # it fails unless the phase is NEW_ONLY.
