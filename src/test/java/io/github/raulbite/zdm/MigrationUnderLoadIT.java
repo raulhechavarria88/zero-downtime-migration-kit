@@ -13,6 +13,8 @@ import io.github.raulbite.zdm.punch.PunchNotFoundException;
 import io.github.raulbite.zdm.punch.PunchRequest;
 import io.github.raulbite.zdm.punch.PunchService;
 import io.github.raulbite.zdm.punch.PunchType;
+import io.github.raulbite.zdm.support.Jobs;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
@@ -85,15 +87,14 @@ class MigrationUnderLoadIT {
             });
         }
 
-        jobs.runBackfill();
+        assertThat(Jobs.await(jobs, jobs.startBackfill(), Duration.ofMinutes(2)).status()).isEqualTo("COMPLETED");
         Thread.sleep(300); // a little traffic after the backfill, too
         running.set(false);
         pool.shutdown();
         assertThat(pool.awaitTermination(30, TimeUnit.SECONDS)).isTrue();
         assertThat(errors).hasValue(0);
 
-        long runId = jobs.runReconciliation();
-        ReconciliationRepository.RunSummary summary = reconciliation.summary(runId);
+        ReconciliationRepository.RunSummary summary = reconcile();
         assertThat(summary.mismatchedBucketStarts()).isEmpty();
         assertThat(summary.clean()).isTrue();
         assertThat(summary.targetRows()).isEqualTo(summary.legacyRows()).isGreaterThan(5_000);
@@ -109,6 +110,13 @@ class MigrationUnderLoadIT {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM punch_legacy WHERE id = ?", Long.class, late.id()))
                 .isZero();
         assertThat(punches.find(late.id())).isPresent();
+    }
+
+    private ReconciliationRepository.RunSummary reconcile() throws Exception {
+        var started = jobs.startReconciliation();
+        assertThat(Jobs.await(jobs, started, Duration.ofMinutes(2)).status()).isEqualTo("COMPLETED");
+        long runId = jdbc.queryForObject("SELECT max(run_id) FROM reconciliation_run", Long.class);
+        return reconciliation.summary(runId).orElseThrow();
     }
 
     private void traffic(ConcurrentLinkedQueue<Long> created) {

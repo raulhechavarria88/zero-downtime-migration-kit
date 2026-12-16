@@ -1,8 +1,11 @@
 package io.github.raulbite.zdm.phase;
 
+import io.github.raulbite.zdm.batch.JobView;
 import io.github.raulbite.zdm.batch.MigrationJobs;
 import io.github.raulbite.zdm.batch.ReconciliationRepository;
 import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -29,14 +32,27 @@ public class AdminController {
         return Map.of("phase", phases.moveTo(next));
     }
 
+    /** Starts the backfill, or resumes a failed one. Poll the returned execution. */
     @PostMapping("/backfill")
-    public Map<String, Object> backfill() throws Exception {
-        return Map.of("status", jobs.runBackfill());
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public JobView backfill() throws Exception {
+        return jobs.startBackfill();
     }
 
+    /** Starts a reconciliation run. Its id is the runId job parameter; see /reconcile/{runId}. */
     @PostMapping("/reconcile")
-    public ReconciliationRepository.RunSummary reconcile() throws Exception {
-        long runId = jobs.runReconciliation();
-        return reconciliation.summary(runId);
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public JobView reconcile() throws Exception {
+        return jobs.startReconciliation();
+    }
+
+    @GetMapping("/reconcile/{runId}")
+    public ResponseEntity<ReconciliationRepository.RunSummary> reconciliation(@PathVariable long runId) {
+        return ResponseEntity.of(reconciliation.summary(runId));
+    }
+
+    @GetMapping("/jobs/{executionId}")
+    public ResponseEntity<JobView> job(@PathVariable long executionId) {
+        return ResponseEntity.of(jobs.find(executionId));
     }
 }
