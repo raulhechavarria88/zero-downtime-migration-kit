@@ -32,13 +32,13 @@ class RepairJobConfig {
 
     @Bean
     Step repairStep(JobRepository jobs, PlatformTransactionManager tx, ListItemReader<Bucket> mismatchedBuckets,
-                    JdbcTemplate jdbc, MeterRegistry meters) {
+                    BucketRepairer repairer, MeterRegistry meters) {
         return new StepBuilder("repairStep", jobs)
                 .<Bucket, Bucket>chunk(1)
                 .transactionManager(tx)
                 .reader(mismatchedBuckets)
                 .writer(chunk -> chunk.forEach(bucket ->
-                        meters.counter("zdm.repair.rows").increment(repair(jdbc, bucket))))
+                        meters.counter("zdm.repair.rows").increment(repairer.repair(bucket.start(), bucket.end()))))
                 .build();
     }
 
@@ -50,25 +50,5 @@ class RepairJobConfig {
                         + "ORDER BY bucket_start",
                 (rs, i) -> new Bucket(rs.getLong(1), rs.getLong(2)), runId);
         return new ListItemReader<>(buckets);
-    }
-
-    /**
-     * Locks the bucket's legacy rows first, so dual-writes to them wait until the repair commits
-     * and then apply to both tables. Returns the number of target rows changed.
-     */
-    static int repair(JdbcTemplate jdbc, Bucket b) {
-        jdbc.queryForList("SELECT id FROM punch_legacy WHERE id BETWEEN ? AND ? FOR SHARE",
-                Long.class, b.start(), b.end());
-        int copied = jdbc.update("INSERT INTO punch (id, employee_code, punched_at, site_zone, punch_type) "
-                + "SELECT " + NormalizedSql.legacySelect("l") + " FROM punch_legacy l "
-                + "WHERE l.id BETWEEN ? AND ? AND NOT EXISTS ("
-                + "  SELECT 1 FROM punch t WHERE t.id = l.id AND "
-                + NormalizedSql.targetFingerprint("t") + " = " + NormalizedSql.legacyFingerprint("l") + ") "
-                + "ON CONFLICT (id) DO UPDATE SET employee_code = EXCLUDED.employee_code, "
-                + "punched_at = EXCLUDED.punched_at, site_zone = EXCLUDED.site_zone, punch_type = EXCLUDED.punch_type",
-                b.start(), b.end());
-        int orphans = jdbc.update("DELETE FROM punch t WHERE t.id BETWEEN ? AND ? "
-                + "AND NOT EXISTS (SELECT 1 FROM punch_legacy l WHERE l.id = t.id)", b.start(), b.end());
-        return copied + orphans;
     }
 }
