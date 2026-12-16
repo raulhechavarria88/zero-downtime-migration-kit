@@ -1,0 +1,29 @@
+spring:
+  application:
+    name: zero-downtime-migration-kit
+  datasource:
+    url: jdbc:postgresql://localhost:5432/zdm
+    username: zdm
+    password: zdm
+    hikari:
+      maximum-pool-size: 20
+  flyway:
+    locations: classpath:db/migration
+  batch:
+    job:
+      enabled: false          # jobs are started from the admin API, never on boot
+    jdbc:
+      initialize-schema: always
+
+zdm:
+  phase-cache-ttl: 1s         # how long a node may serve reads from a stale phase
+  backfill:
+    chunk-size: 1000
+  reconcile:
+    bucket-size: 10000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
