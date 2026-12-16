@@ -3,8 +3,6 @@ package io.github.raulbite.zdm.phase;
 import io.github.raulbite.zdm.batch.MigrationJobs;
 import io.github.raulbite.zdm.batch.ReconciliationRepository;
 import java.util.Map;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -40,10 +38,5 @@ public class AdminController {
     public ReconciliationRepository.RunSummary reconcile() throws Exception {
         long runId = jobs.runReconciliation();
         return reconciliation.summary(runId);
-    }
-
-    @ExceptionHandler(IllegalPhaseChangeException.class)
-    public ProblemDetail conflict(IllegalPhaseChangeException e) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 }

@@ -35,6 +35,11 @@ class LegacyPunchStore implements PunchStore {
     }
 
     @Override
+    public boolean lockIfExists(long id) {
+        return !jdbc.queryForList("SELECT 1 FROM punch_legacy WHERE id = ? FOR UPDATE", Integer.class, id).isEmpty();
+    }
+
+    @Override
     public Optional<Punch> find(long id) {
         return jdbc.query("SELECT * FROM punch_legacy WHERE id = ?", this::map, id).stream().findFirst();
     }

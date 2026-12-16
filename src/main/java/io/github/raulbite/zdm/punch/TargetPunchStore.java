@@ -33,6 +33,11 @@ class TargetPunchStore implements PunchStore {
     }
 
     @Override
+    public boolean lockIfExists(long id) {
+        return !jdbc.queryForList("SELECT 1 FROM punch WHERE id = ? FOR UPDATE", Integer.class, id).isEmpty();
+    }
+
+    @Override
     public Optional<Punch> find(long id) {
         return jdbc.query("SELECT * FROM punch WHERE id = ?", this::map, id).stream().findFirst();
     }

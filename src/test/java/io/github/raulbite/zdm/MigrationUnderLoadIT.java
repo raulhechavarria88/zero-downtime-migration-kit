@@ -9,6 +9,7 @@ import io.github.raulbite.zdm.phase.IllegalPhaseChangeException;
 import io.github.raulbite.zdm.phase.MigrationPhase;
 import io.github.raulbite.zdm.phase.PhaseService;
 import io.github.raulbite.zdm.punch.Punch;
+import io.github.raulbite.zdm.punch.PunchNotFoundException;
 import io.github.raulbite.zdm.punch.PunchRequest;
 import io.github.raulbite.zdm.punch.PunchService;
 import io.github.raulbite.zdm.punch.PunchType;
@@ -119,7 +120,11 @@ class MigrationUnderLoadIT {
             // Corrections and deletes also hit old rows the backfill has not reached yet.
             long id = r.nextBoolean() ? r.nextLong(1, 5_000) : created.peek();
             if (roll < 9) {
-                if (punches.find(id).isPresent()) punches.correct(id, request());
+                try {
+                    punches.correct(id, request());
+                } catch (PunchNotFoundException deletedMeanwhile) {
+                    // expected: another thread deleted it first
+                }
             } else {
                 punches.delete(id);
                 created.remove(id);

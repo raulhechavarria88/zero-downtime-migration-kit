@@ -34,13 +34,22 @@ public class PunchService {
     @Transactional
     public Punch create(PunchRequest request) {
         long id = jdbc.queryForObject("SELECT nextval('punch_id_seq')", Long.class);
-        write(id, request);
+        write(phases.currentForWrite(), id, request);
         return new Punch(id, request.employeeCode(), request.punchedAt(), request.siteZone(), request.type());
     }
 
+    /**
+     * Corrections only apply to punches that exist. The row is checked in the table that is
+     * complete in the current phase: legacy until it stops being written, then the new table.
+     */
     @Transactional
     public Punch correct(long id, PunchRequest request) {
-        write(id, request);
+        MigrationPhase phase = phases.currentForWrite();
+        PunchStore complete = phase.writesLegacy() ? legacy : target;
+        if (!complete.lockIfExists(id)) {
+            throw new PunchNotFoundException(id);
+        }
+        write(phase, id, request);
         return new Punch(id, request.employeeCode(), request.punchedAt(), request.siteZone(), request.type());
     }
 
@@ -62,8 +71,7 @@ public class PunchService {
         return reader().findByEmployee(employeeCode, limit);
     }
 
-    private void write(long id, PunchRequest request) {
-        MigrationPhase phase = phases.currentForWrite();
+    private void write(MigrationPhase phase, long id, PunchRequest request) {
         if (phase.writesLegacy()) legacy.upsert(id, request);
         if (phase.writesTarget()) target.upsert(id, request);
         meters.counter("zdm.punch.writes", "op", "upsert", "phase", phase.name()).increment();
