@@ -19,14 +19,16 @@ public class PunchService {
     private final PhaseService phases;
     private final LegacyPunchStore legacy;
     private final TargetPunchStore target;
+    private final TargetWriter targetWriter;
     private final JdbcTemplate jdbc;
     private final MeterRegistry meters;
 
-    PunchService(PhaseService phases, LegacyPunchStore legacy, TargetPunchStore target,
+    PunchService(PhaseService phases, LegacyPunchStore legacy, TargetPunchStore target, TargetWriter targetWriter,
                  JdbcTemplate jdbc, MeterRegistry meters) {
         this.phases = phases;
         this.legacy = legacy;
         this.target = target;
+        this.targetWriter = targetWriter;
         this.jdbc = jdbc;
         this.meters = meters;
     }
@@ -45,11 +47,17 @@ public class PunchService {
     @Transactional
     public Punch correct(long id, PunchRequest request) {
         MigrationPhase phase = phases.currentForWrite();
-        PunchStore complete = phase.writesLegacy() ? legacy : target;
-        if (!complete.lockIfExists(id)) {
-            throw new PunchNotFoundException(id);
+        if (phase.writesLegacy()) {
+            if (!legacy.lockIfExists(id)) {
+                throw new PunchNotFoundException(id);
+            }
+            write(phase, id, request);
+        } else {
+            if (!targetWriter.updateExisting(id, request)) {
+                throw new PunchNotFoundException(id);
+            }
+            meters.counter("zdm.punch.writes", "op", "upsert", "phase", phase.name()).increment();
         }
-        write(phase, id, request);
         return new Punch(id, request.employeeCode(), request.punchedAt(), request.siteZone(), request.type());
     }
 
@@ -57,7 +65,7 @@ public class PunchService {
     public void delete(long id) {
         MigrationPhase phase = phases.currentForWrite();
         if (phase.writesLegacy()) legacy.delete(id);
-        if (phase.writesTarget()) target.delete(id);
+        if (phase.writesTarget()) targetWriter.delete(phase, id);
         meters.counter("zdm.punch.writes", "op", "delete", "phase", phase.name()).increment();
     }
 
@@ -73,7 +81,7 @@ public class PunchService {
 
     private void write(MigrationPhase phase, long id, PunchRequest request) {
         if (phase.writesLegacy()) legacy.upsert(id, request);
-        if (phase.writesTarget()) target.upsert(id, request);
+        if (phase.writesTarget()) targetWriter.upsert(phase, id, request);
         meters.counter("zdm.punch.writes", "op", "upsert", "phase", phase.name()).increment();
     }
 

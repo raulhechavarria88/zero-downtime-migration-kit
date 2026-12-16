@@ -7,8 +7,6 @@ import java.util.Optional;
 interface PunchStore {
     void upsert(long id, PunchRequest punch);
     void delete(long id);
-    /** True if the row exists; locks it until the transaction ends so a correction cannot race a delete. */
-    boolean lockIfExists(long id);
     Optional<Punch> find(long id);
     List<Punch> findByEmployee(String employeeCode, int limit);
 }

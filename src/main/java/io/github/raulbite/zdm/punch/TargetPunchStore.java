@@ -33,9 +33,12 @@ class TargetPunchStore implements PunchStore {
         jdbc.update("DELETE FROM punch WHERE id = ?", id);
     }
 
-    @Override
-    public boolean lockIfExists(long id) {
-        return !jdbc.queryForList("SELECT 1 FROM punch WHERE id = ? FOR UPDATE", Integer.class, id).isEmpty();
+    /** One atomic statement, so a concurrent delete either wins outright or finds the corrected row. */
+    boolean updateIfExists(long id, PunchRequest p) {
+        return jdbc.update("""
+                UPDATE punch SET employee_code = ?, punched_at = ?, site_zone = ?, punch_type = ?
+                WHERE id = ?
+                """, p.employeeCode(), Timestamp.from(p.punchedAt()), p.siteZone().getId(), p.type().name(), id) > 0;
     }
 
     @Override

@@ -35,8 +35,8 @@ class LegacyPunchStore implements PunchStore {
         jdbc.update("DELETE FROM punch_legacy WHERE id = ?", id);
     }
 
-    @Override
-    public boolean lockIfExists(long id) {
+    /** True if the row exists; locks it until the transaction ends so a correction cannot race a delete. */
+    boolean lockIfExists(long id) {
         return !jdbc.queryForList("SELECT 1 FROM punch_legacy WHERE id = ? FOR UPDATE", Integer.class, id).isEmpty();
     }
 
