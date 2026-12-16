@@ -27,3 +27,12 @@ management:
     web:
       exposure:
         include: health,info,metrics,prometheus
+---
+# Applies the CONTRACT migration (drops the legacy table). Guarded in SQL:
+# it fails unless the phase is NEW_ONLY.
+spring:
+  config:
+    activate:
+      on-profile: contract
+  flyway:
+    locations: classpath:db/migration,classpath:db/contract
