@@ -2,6 +2,7 @@ package io.github.raulbite.zdm.phase;
 
 import io.github.raulbite.zdm.ZdmProperties;
 import io.github.raulbite.zdm.batch.ReconciliationRepository;
+import io.github.raulbite.zdm.target.PendingChanges;
 import java.time.Clock;
 import java.time.Instant;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -15,15 +16,18 @@ public class PhaseService {
 
     private final JdbcTemplate jdbc;
     private final ReconciliationRepository reconciliation;
+    private final PendingChanges pending;
     private final ZdmProperties props;
     private final Clock clock = Clock.systemUTC();
 
     private volatile MigrationPhase cached;
     private volatile Instant cachedAt = Instant.EPOCH;
 
-    public PhaseService(JdbcTemplate jdbc, ReconciliationRepository reconciliation, ZdmProperties props) {
+    public PhaseService(JdbcTemplate jdbc, ReconciliationRepository reconciliation, PendingChanges pending,
+                        ZdmProperties props) {
         this.jdbc = jdbc;
         this.reconciliation = reconciliation;
+        this.pending = pending;
         this.props = props;
     }
 
@@ -53,6 +57,16 @@ public class PhaseService {
         if (next == MigrationPhase.DUAL_WRITE_READ_NEW && now == MigrationPhase.DUAL_WRITE_READ_LEGACY
                 && !reconciliation.latestRunIsClean()) {
             throw new IllegalPhaseChangeException("cutover blocked: latest reconciliation run is missing or has mismatches");
+        }
+        // NEW_ONLY writes the target directly. Any change still in the outbox would then land
+        // after newer direct writes, so the outbox must be empty. Holding the phase row FOR UPDATE
+        // means no new change can be queued between this check and the commit.
+        if (next == MigrationPhase.NEW_ONLY) {
+            long backlog = pending.backlog();
+            if (backlog > 0) {
+                throw new IllegalPhaseChangeException(
+                        "NEW_ONLY blocked: " + backlog + " changes still on their way to the target; retry shortly");
+            }
         }
         jdbc.update("UPDATE migration_state SET phase = ?, changed_at = now() WHERE name = ?", next.name(), NAME);
         cached = next;
