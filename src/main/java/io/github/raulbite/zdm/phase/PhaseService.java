@@ -4,7 +4,9 @@ import io.github.raulbite.zdm.ZdmProperties;
 import io.github.raulbite.zdm.batch.ReconciliationRepository;
 import io.github.raulbite.zdm.target.PendingChanges;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,6 +19,7 @@ public class PhaseService {
     private final JdbcTemplate jdbc;
     private final ReconciliationRepository reconciliation;
     private final PendingChanges pending;
+    private final Duration drainTimeout;
     private final ZdmProperties props;
     private final Clock clock = Clock.systemUTC();
 
@@ -24,10 +27,11 @@ public class PhaseService {
     private volatile Instant cachedAt = Instant.EPOCH;
 
     public PhaseService(JdbcTemplate jdbc, ReconciliationRepository reconciliation, PendingChanges pending,
-                        ZdmProperties props) {
+                        ZdmProperties props, @Value("${zdm.outbox.drain-timeout:2s}") Duration drainTimeout) {
         this.jdbc = jdbc;
         this.reconciliation = reconciliation;
         this.pending = pending;
+        this.drainTimeout = drainTimeout;
         this.props = props;
     }
 
@@ -58,20 +62,36 @@ public class PhaseService {
                 && !reconciliation.latestRunIsClean()) {
             throw new IllegalPhaseChangeException("cutover blocked: latest reconciliation run is missing or has mismatches");
         }
-        // NEW_ONLY writes the target directly. Any change still in the outbox would then land
-        // after newer direct writes, so the outbox must be empty. Holding the phase row FOR UPDATE
-        // means no new change can be queued between this check and the commit.
         if (next == MigrationPhase.NEW_ONLY) {
-            long backlog = pending.backlog();
-            if (backlog > 0) {
-                throw new IllegalPhaseChangeException(
-                        "NEW_ONLY blocked: " + backlog + " changes still on their way to the target; retry shortly");
-            }
+            awaitEmptyOutbox();
         }
         jdbc.update("UPDATE migration_state SET phase = ?, changed_at = now() WHERE name = ?", next.name(), NAME);
         cached = next;
         cachedAt = clock.instant();
         return next;
+    }
+
+    /**
+     * NEW_ONLY writes the target directly, so a change still in the outbox would land after newer
+     * direct writes. Under live load the outbox is never empty at any given instant, but while
+     * this transaction holds the phase row FOR UPDATE no new change can be queued: writers wait
+     * on their FOR SHARE read. So the relay drains what is left, and writes pause only that long.
+     */
+    private void awaitEmptyOutbox() {
+        Instant deadline = clock.instant().plus(drainTimeout);
+        long backlog;
+        while ((backlog = pending.backlog()) > 0) {
+            if (clock.instant().isAfter(deadline)) {
+                throw new IllegalPhaseChangeException("NEW_ONLY blocked: " + backlog
+                        + " changes still on their way to the target after " + drainTimeout.toMillis() + " ms");
+            }
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalPhaseChangeException("NEW_ONLY interrupted while the outbox drained");
+            }
+        }
     }
 
     private MigrationPhase load(String lockClause) {

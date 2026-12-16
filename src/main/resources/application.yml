@@ -29,6 +29,7 @@ zdm:
   outbox:
     poll-interval: 100ms
     batch-size: 500
+    drain-timeout: 2s         # longest write pause allowed while switching to NEW_ONLY
   backfill:
     chunk-size: 1000
   reconcile:

@@ -88,6 +88,7 @@ class OutboxMigrationIT extends OutboxIntegrationTest {
         phases.moveTo(MigrationPhase.NEW_ONLY);
         Punch late = punches.create(request());
         assertThat(jdbc.queryForObject("SELECT count(*) FROM punch_outbox", Long.class)).isZero();
+        assertThat(late.id()).isPositive();
         assertThat(punches.find(late.id())).contains(late);
         Punch corrected = punches.correct(late.id(), request());
         assertThat(punches.find(late.id())).contains(corrected);
@@ -108,13 +109,50 @@ class OutboxMigrationIT extends OutboxIntegrationTest {
 
             assertThatThrownBy(() -> phases.moveTo(MigrationPhase.NEW_ONLY))
                     .isInstanceOf(IllegalPhaseChangeException.class)
-                    .hasMessageContaining("1 changes still on their way");
+                    .hasMessageContaining("1 changes still on their way to the target after");
 
             relayHolder.createStatement().execute("SELECT pg_advisory_unlock(hashtext('outbox-relay'))");
         }
         awaitOutboxDrained(Duration.ofSeconds(10));
 
         assertThat(phases.moveTo(MigrationPhase.NEW_ONLY)).isEqualTo(MigrationPhase.NEW_ONLY);
+    }
+
+    @Test
+    void switchesToNewOnlyWhileWritesKeepComing() throws Exception {
+        phases.moveTo(MigrationPhase.DUAL_WRITE_READ_LEGACY);
+        jdbc.update("INSERT INTO reconciliation_run (run_id, status, finished_at) VALUES (1, 'COMPLETED', now())");
+        jdbc.update("INSERT INTO reconciliation_result (run_id, bucket_start, bucket_end, legacy_count, target_count, "
+                + "matches) VALUES (1, 0, 999, 0, 0, true)");
+        phases.moveTo(MigrationPhase.DUAL_WRITE_READ_NEW);
+
+        AtomicBoolean running = new AtomicBoolean(true);
+        AtomicInteger errors = new AtomicInteger();
+        ConcurrentLinkedQueue<Long> created = new ConcurrentLinkedQueue<>();
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        for (int t = 0; t < 4; t++) {
+            pool.submit(() -> {
+                while (running.get()) {
+                    try {
+                        created.add(punches.create(request()).id());
+                    } catch (Exception e) {
+                        errors.incrementAndGet();
+                    }
+                }
+            });
+        }
+        Thread.sleep(300);
+
+        assertThat(phases.moveTo(MigrationPhase.NEW_ONLY)).isEqualTo(MigrationPhase.NEW_ONLY);
+        Thread.sleep(300);
+        running.set(false);
+        pool.shutdown();
+        assertThat(pool.awaitTermination(30, TimeUnit.SECONDS)).isTrue();
+
+        assertThat(errors).hasValue(0);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM punch_outbox", Long.class)).isZero();
+        // Every punch, written before or after the switch, is in the target exactly once.
+        assertThat(targetCount()).isEqualTo(created.size());
     }
 
     @Test
