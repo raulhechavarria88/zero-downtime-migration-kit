@@ -1,5 +1,6 @@
 package io.github.raulbite.zdm.phase;
 
+import io.github.raulbite.zdm.batch.AmbiguousTimeReport;
 import io.github.raulbite.zdm.batch.JobView;
 import io.github.raulbite.zdm.batch.MigrationJobs;
 import io.github.raulbite.zdm.batch.ReconciliationRepository;
@@ -15,11 +16,14 @@ public class AdminController {
     private final PhaseService phases;
     private final MigrationJobs jobs;
     private final ReconciliationRepository reconciliation;
+    private final AmbiguousTimeReport ambiguousTimes;
 
-    public AdminController(PhaseService phases, MigrationJobs jobs, ReconciliationRepository reconciliation) {
+    public AdminController(PhaseService phases, MigrationJobs jobs, ReconciliationRepository reconciliation,
+                           AmbiguousTimeReport ambiguousTimes) {
         this.phases = phases;
         this.jobs = jobs;
         this.reconciliation = reconciliation;
+        this.ambiguousTimes = ambiguousTimes;
     }
 
     @GetMapping("/phase")
@@ -56,6 +60,15 @@ public class AdminController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     public JobView repair(@PathVariable long runId) throws Exception {
         return jobs.startRepair(runId);
+    }
+
+    /** Legacy punches in a repeated autumn hour, which the backfill resolves to standard time. */
+    @GetMapping("/report/ambiguous-times")
+    public AmbiguousTimeReport.Report ambiguousTimes() {
+        if (phases.current() == MigrationPhase.NEW_ONLY) {
+            throw new IllegalPhaseChangeException("legacy is no longer current in NEW_ONLY");
+        }
+        return ambiguousTimes.run();
     }
 
     @GetMapping("/jobs/{executionId}")

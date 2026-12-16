@@ -2,6 +2,7 @@ package io.github.raulbite.zdm.punch;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.raulbite.zdm.batch.AmbiguousTimeReport;
 import io.github.raulbite.zdm.batch.MigrationJobs;
 import io.github.raulbite.zdm.batch.ReconciliationRepository;
 import io.github.raulbite.zdm.phase.MigrationPhase;
@@ -28,6 +29,22 @@ class DstAmbiguityIT extends PostgresIntegrationTest {
     @Autowired PhaseService phases;
     @Autowired MigrationJobs jobs;
     @Autowired ReconciliationRepository reconciliation;
+    @Autowired AmbiguousTimeReport ambiguousTimes;
+
+    @Test
+    void reportsLegacyPunchesInTheRepeatedHourOnly() {
+        jdbc.update("""
+                INSERT INTO punch_legacy (id, employee_code, punch_time, site_tz, punch_type) VALUES
+                  (1, 'E1', '2026-11-01 01:30', 'America/New_York', 'I'),
+                  (2, 'E1', '2026-11-01 01:00', 'America/Chicago', 'O'),
+                  (3, 'E1', '2026-11-01 00:59', 'America/New_York', 'I'),
+                  (4, 'E1', '2026-11-01 02:00', 'America/New_York', 'O'),
+                  (5, 'E1', '2026-03-08 02:30', 'America/New_York', 'I'),
+                  (6, 'E1', '2026-11-01 01:30', 'UTC', 'I')
+                """);
+
+        assertThat(ambiguousTimes.run()).isEqualTo(new AmbiguousTimeReport.Report(2, java.util.List.of(1L, 2L)));
+    }
 
     @Test
     void anAmbiguousLegacyPunchReadsTheSameBeforeAndAfterCutover() throws Exception {
