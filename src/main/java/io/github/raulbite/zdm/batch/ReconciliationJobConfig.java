@@ -27,8 +27,9 @@ class ReconciliationJobConfig {
     record Bucket(long runId, long start, long end) {}
 
     @Bean
-    Job reconciliationJob(JobRepository jobs, Step reconciliationStep, ReconciliationRunListener runs) {
-        return new JobBuilder("reconciliationJob", jobs).listener(runs).start(reconciliationStep).build();
+    Job reconciliationJob(JobRepository jobs, Step reconciliationStep, ReconciliationRunListener runs,
+                          ClusterJobLock lock) {
+        return new JobBuilder("reconciliationJob", jobs).listener(lock).listener(runs).start(reconciliationStep).build();
     }
 
     @Bean

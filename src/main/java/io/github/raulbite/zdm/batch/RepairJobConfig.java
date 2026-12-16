@@ -26,8 +26,8 @@ class RepairJobConfig {
     record Bucket(long start, long end) {}
 
     @Bean
-    Job repairJob(JobRepository jobs, Step repairStep) {
-        return new JobBuilder("repairJob", jobs).start(repairStep).build();
+    Job repairJob(JobRepository jobs, Step repairStep, ClusterJobLock lock) {
+        return new JobBuilder("repairJob", jobs).listener(lock).start(repairStep).build();
     }
 
     @Bean

@@ -38,8 +38,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 class BackfillJobConfig {
 
     @Bean
-    Job backfillJob(JobRepository jobs, Step backfillStep) {
-        return new JobBuilder("backfillJob", jobs).start(backfillStep).build();
+    Job backfillJob(JobRepository jobs, Step backfillStep, ClusterJobLock lock) {
+        return new JobBuilder("backfillJob", jobs).listener(lock).start(backfillStep).build();
     }
 
     @Bean
