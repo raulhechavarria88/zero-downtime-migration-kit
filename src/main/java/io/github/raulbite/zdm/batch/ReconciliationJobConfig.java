@@ -1,0 +1,78 @@
+package io.github.raulbite.zdm.batch;
+
+import io.github.raulbite.zdm.ZdmProperties;
+import java.util.ArrayList;
+import java.util.List;
+import org.springframework.batch.core.configuration.annotation.StepScope;
+import org.springframework.batch.core.job.Job;
+import org.springframework.batch.core.job.builder.JobBuilder;
+import org.springframework.batch.core.repository.JobRepository;
+import org.springframework.batch.core.step.Step;
+import org.springframework.batch.core.step.builder.StepBuilder;
+import org.springframework.batch.infrastructure.item.support.ListItemReader;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+
+/**
+ * Proves the two tables hold the same data before cutover. The id space is cut into buckets;
+ * for each bucket we compare row counts and an md5 over the normalized rows. Cheap enough to
+ * run against live tables, and a mismatch points at a bucket small enough to diff by hand.
+ */
+@Configuration
+class ReconciliationJobConfig {
+
+    record Bucket(long runId, long start, long end) {}
+
+    @Bean
+    Job reconciliationJob(JobRepository jobs, Step reconciliationStep) {
+        return new JobBuilder("reconciliationJob", jobs).start(reconciliationStep).build();
+    }
+
+    @Bean
+    Step reconciliationStep(JobRepository jobs, PlatformTransactionManager tx,
+                            ListItemReader<Bucket> bucketReader,
+                            ReconciliationRepository results,
+                            JdbcTemplate jdbc) {
+        return new StepBuilder("reconciliationStep", jobs)
+                .<Bucket, ReconciliationRepository.BucketResult>chunk(10)
+                .transactionManager(tx)
+                .reader(bucketReader)
+                .processor(bucket -> compare(jdbc, bucket))
+                .writer(chunk -> chunk.forEach(results::save))
+                .build();
+    }
+
+    @Bean
+    @StepScope
+    ListItemReader<Bucket> bucketReader(JdbcTemplate jdbc, ZdmProperties props,
+                                        @Value("#{jobParameters['runId']}") Long runId) {
+        Long max = jdbc.queryForObject(
+                "SELECT GREATEST((SELECT max(id) FROM punch_legacy), (SELECT max(id) FROM punch))", Long.class);
+        long size = props.reconcile().bucketSize();
+        List<Bucket> buckets = new ArrayList<>();
+        for (long start = 0; max != null && start <= max; start += size) {
+            buckets.add(new Bucket(runId, start, start + size - 1));
+        }
+        return new ListItemReader<>(buckets);
+    }
+
+    private static ReconciliationRepository.BucketResult compare(JdbcTemplate jdbc, Bucket b) {
+        Side legacy = side(jdbc, NormalizedSql.LEGACY_FINGERPRINT, "punch_legacy", b);
+        Side target = side(jdbc, NormalizedSql.TARGET_FINGERPRINT, "punch", b);
+        boolean matches = legacy.count == target.count && java.util.Objects.equals(legacy.hash, target.hash);
+        return new ReconciliationRepository.BucketResult(
+                b.runId(), b.start(), b.end(), legacy.count, target.count, legacy.hash, target.hash, matches);
+    }
+
+    private record Side(long count, String hash) {}
+
+    private static Side side(JdbcTemplate jdbc, String fingerprint, String table, Bucket b) {
+        return jdbc.queryForObject(
+                "SELECT count(*) AS n, md5(string_agg(" + fingerprint + ", ',' ORDER BY id)) AS h FROM " + table
+                        + " WHERE id BETWEEN ? AND ?",
+                (rs, i) -> new Side(rs.getLong("n"), rs.getString("h")), b.start(), b.end());
+    }
+}
