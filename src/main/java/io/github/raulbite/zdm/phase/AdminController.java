@@ -51,6 +51,13 @@ public class AdminController {
         return ResponseEntity.of(reconciliation.summary(runId));
     }
 
+    /** Re-copies the buckets that reconciliation run {runId} found mismatched. */
+    @PostMapping("/reconcile/{runId}/repair")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public JobView repair(@PathVariable long runId) throws Exception {
+        return jobs.startRepair(runId);
+    }
+
     @GetMapping("/jobs/{executionId}")
     public ResponseEntity<JobView> job(@PathVariable long executionId) {
         return ResponseEntity.of(jobs.find(executionId));

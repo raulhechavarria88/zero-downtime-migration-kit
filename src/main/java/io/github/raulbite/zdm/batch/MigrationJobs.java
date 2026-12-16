@@ -27,17 +27,23 @@ public class MigrationJobs {
     private final JobRepository repository;
     private final Job backfillJob;
     private final Job reconciliationJob;
+    private final Job repairJob;
+    private final ReconciliationRepository reconciliation;
     private final PhaseService phases;
     private final StopRequests stops;
 
     public MigrationJobs(JobOperator operator, JobRepository repository, StopRequests stops,
                          @Qualifier("backfillJob") Job backfillJob,
                          @Qualifier("reconciliationJob") Job reconciliationJob,
+                         @Qualifier("repairJob") Job repairJob,
+                         ReconciliationRepository reconciliation,
                          @Lazy PhaseService phases) {
         this.operator = operator;
         this.repository = repository;
         this.backfillJob = backfillJob;
         this.reconciliationJob = reconciliationJob;
+        this.repairJob = repairJob;
+        this.reconciliation = reconciliation;
         this.phases = phases;
         this.stops = stops;
     }
@@ -70,6 +76,31 @@ public class MigrationJobs {
             throw new JobConflictException("reconciliation is already running as execution " + last.get().getId());
         }
         return JobView.of(operator.start(reconciliationJob, newRun("runId")));
+    }
+
+    /**
+     * Re-copies the buckets that a finished reconciliation run flagged. Only while reads still
+     * come from legacy, which is the source of truth for the copy. Run a new reconciliation
+     * afterwards: the cutover gate looks at the latest run, not at the repair.
+     */
+    public JobView startRepair(long runId) throws Exception {
+        if (phases.current() != MigrationPhase.DUAL_WRITE_READ_LEGACY) {
+            throw new IllegalPhaseChangeException("repair only runs in DUAL_WRITE_READ_LEGACY");
+        }
+        ReconciliationRepository.RunSummary run = reconciliation.summary(runId)
+                .orElseThrow(() -> new JobConflictException("no reconciliation run " + runId));
+        if (!"COMPLETED".equals(run.status())) {
+            throw new JobConflictException("reconciliation run " + runId + " did not complete");
+        }
+        Optional<JobExecution> last = lastExecution(repairJob.getName());
+        if (last.isPresent() && last.get().isRunning()) {
+            throw new JobConflictException("repair is already running as execution " + last.get().getId());
+        }
+        var params = new JobParametersBuilder()
+                .addLong("runId", runId)
+                .addLong("startedAt", System.currentTimeMillis())
+                .toJobParameters();
+        return JobView.of(operator.start(repairJob, params));
     }
 
     public Optional<JobView> find(long executionId) {
