@@ -17,7 +17,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 /**
- * Starts and resumes the migration jobs from the admin API. Jobs run asynchronously;
+ * Starts, resumes and stops the migration jobs from the admin API. Jobs run asynchronously;
  * callers get an execution id back and poll {@link #find(long)}.
  */
 @Service
@@ -28,8 +28,9 @@ public class MigrationJobs {
     private final Job backfillJob;
     private final Job reconciliationJob;
     private final PhaseService phases;
+    private final StopRequests stops;
 
-    public MigrationJobs(JobOperator operator, JobRepository repository,
+    public MigrationJobs(JobOperator operator, JobRepository repository, StopRequests stops,
                          @Qualifier("backfillJob") Job backfillJob,
                          @Qualifier("reconciliationJob") Job reconciliationJob,
                          @Lazy PhaseService phases) {
@@ -38,12 +39,13 @@ public class MigrationJobs {
         this.backfillJob = backfillJob;
         this.reconciliationJob = reconciliationJob;
         this.phases = phases;
+        this.stops = stops;
     }
 
     /**
-     * Starts the backfill, or resumes the last one from its last committed chunk if it failed.
-     * Refused unless dual-write is on: rows written after the copy would otherwise exist only
-     * in legacy.
+     * Starts the backfill, or resumes the last one from its last committed chunk if it failed
+     * or was stopped. Refused unless dual-write is on: rows written after the copy would
+     * otherwise exist only in legacy.
      */
     public JobView startBackfill() throws Exception {
         if (phases.current() != MigrationPhase.DUAL_WRITE_READ_LEGACY) {
@@ -55,7 +57,7 @@ public class MigrationJobs {
             if (previous.isRunning()) {
                 throw new JobConflictException("backfill is already running as execution " + previous.getId());
             }
-            if (previous.getStatus() == BatchStatus.FAILED) {
+            if (previous.getStatus() == BatchStatus.FAILED || previous.getStatus() == BatchStatus.STOPPED) {
                 return JobView.of(operator.restart(previous));
             }
         }
@@ -72,6 +74,17 @@ public class MigrationJobs {
 
     public Optional<JobView> find(long executionId) {
         return Optional.ofNullable(repository.getJobExecution(executionId)).map(JobView::of);
+    }
+
+    /** Asks a running job to stop after its current chunk. Poll the execution to see it end STOPPED. */
+    public JobView stop(long executionId) {
+        JobExecution execution = Optional.ofNullable(repository.getJobExecution(executionId))
+                .orElseThrow(() -> new JobConflictException("no job execution " + executionId));
+        if (!execution.isRunning()) {
+            throw new JobConflictException("job execution " + executionId + " is not running");
+        }
+        stops.request(executionId);
+        return JobView.of(execution);
     }
 
     private Optional<JobExecution> lastExecution(String jobName) {

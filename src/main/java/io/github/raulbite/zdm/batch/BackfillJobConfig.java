@@ -5,6 +5,8 @@ import java.util.Map;
 import javax.sql.DataSource;
 import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.builder.JobBuilder;
+import org.springframework.batch.core.listener.ChunkListener;
+import org.springframework.batch.core.listener.StepExecutionListener;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.builder.StepBuilder;
@@ -44,12 +46,14 @@ class BackfillJobConfig {
     Step backfillStep(JobRepository jobs, PlatformTransactionManager tx,
                       JdbcPagingItemReader<Long> backfillReader,
                       JdbcBatchItemWriter<Long> backfillWriter,
-                      ZdmProperties props) {
+                      ZdmProperties props, StopRequests stops) {
         return new StepBuilder("backfillStep", jobs)
                 .<Long, Long>chunk(props.backfill().chunkSize())
                 .transactionManager(tx)
                 .reader(backfillReader)
                 .writer(backfillWriter)
+                .listener((StepExecutionListener) stops)
+                .listener((ChunkListener<Long, Long>) (ChunkListener<?, ?>) stops)
                 .build();
     }
 

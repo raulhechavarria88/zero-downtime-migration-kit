@@ -32,7 +32,7 @@ public class AdminController {
         return Map.of("phase", phases.moveTo(next));
     }
 
-    /** Starts the backfill, or resumes a failed one. Poll the returned execution. */
+    /** Starts the backfill, or resumes a failed or stopped one. Poll the returned execution. */
     @PostMapping("/backfill")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public JobView backfill() throws Exception {
@@ -54,5 +54,11 @@ public class AdminController {
     @GetMapping("/jobs/{executionId}")
     public ResponseEntity<JobView> job(@PathVariable long executionId) {
         return ResponseEntity.of(jobs.find(executionId));
+    }
+
+    @PostMapping("/jobs/{executionId}/stop")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public JobView stop(@PathVariable long executionId) {
+        return jobs.stop(executionId);
     }
 }
